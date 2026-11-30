@@ -20,6 +20,7 @@ typedef struct {
 
     SYMCRYPT_MLKEM_PARAMS mlkemParams;
     int classicGroupNid;
+    int selection;
 } SCOSSL_MLKEM_HYBRID_KEYGEN_CTX;
 
 // Forward declarations for helper functions
@@ -185,11 +186,16 @@ static void p_scossl_mlkem_hybrid_keygen_cleanup(_Inout_ SCOSSL_MLKEM_HYBRID_KEY
     OPENSSL_free(genCtx);
 }
 
-static SCOSSL_MLKEM_HYBRID_KEYGEN_CTX *p_scossl_mlkem_hybrid_keygen_init(_In_ SCOSSL_PROVCTX *provCtx, ossl_unused int selection,
+static SCOSSL_MLKEM_HYBRID_KEYGEN_CTX *p_scossl_mlkem_hybrid_keygen_init(_In_ SCOSSL_PROVCTX *provCtx, int selection,
                                                                          _In_ const OSSL_PARAM params[],
                                                                          SYMCRYPT_MLKEM_PARAMS mlkemParams,
                                                                          int classicGroupNid)
 {
+    if ((selection & (OSSL_KEYMGMT_SELECT_DOMAIN_PARAMETERS | OSSL_KEYMGMT_SELECT_PRIVATE_KEY)) == 0)
+    {
+        return NULL;
+    }
+
     SCOSSL_MLKEM_HYBRID_KEYGEN_CTX *genCtx = OPENSSL_zalloc(sizeof(SCOSSL_MLKEM_HYBRID_KEYGEN_CTX));
 
     if (genCtx != NULL)
@@ -197,6 +203,7 @@ static SCOSSL_MLKEM_HYBRID_KEYGEN_CTX *p_scossl_mlkem_hybrid_keygen_init(_In_ SC
         genCtx->provCtx = provCtx;
         genCtx->mlkemParams = mlkemParams;
         genCtx->classicGroupNid = classicGroupNid;
+        genCtx->selection = selection;
 
         if (p_scossl_mlkem_hybrid_keygen_set_params(genCtx, params) != SCOSSL_SUCCESS)
         {
@@ -239,8 +246,23 @@ static SCOSSL_MLKEM_HYBRID_KEY_CTX *p_scossl_mlkem_hybrid_keygen(_In_ SCOSSL_MLK
         goto cleanup;
     }
 
-    if ((keyCtx = p_scossl_mlkem_hybrid_keymgmt_new_ctx(genCtx->provCtx, genCtx->mlkemParams, genCtx->classicGroupNid)) == NULL ||
-        (keyCtx->key = SymCryptMlKemkeyAllocate(genCtx->mlkemParams)) == NULL)
+    if ((genCtx->selection & OSSL_KEYMGMT_SELECT_KEYPAIR) == OSSL_KEYMGMT_SELECT_PUBLIC_KEY)
+    {
+        return NULL;
+    }
+
+    if ((keyCtx = p_scossl_mlkem_hybrid_keymgmt_new_ctx(genCtx->provCtx, genCtx->mlkemParams, genCtx->classicGroupNid)) == NULL)
+    {
+        ERR_raise(ERR_LIB_PROV, ERR_R_MALLOC_FAILURE);
+        goto cleanup;
+    }
+
+    if ((genCtx->selection & OSSL_KEYMGMT_SELECT_KEYPAIR) == 0)
+    {
+        return keyCtx;
+    }
+
+    if ((keyCtx->key = SymCryptMlKemkeyAllocate(genCtx->mlkemParams)) == NULL)
     {
         ERR_raise(ERR_LIB_PROV, ERR_R_MALLOC_FAILURE);
         goto cleanup;
@@ -693,7 +715,7 @@ cleanup:
                                                                                                                 \
     static SCOSSL_MLKEM_HYBRID_KEYGEN_CTX                                                                       \
     *p_scossl_##classicGroup##_mlkem##bits##_keygen_init(_In_ SCOSSL_PROVCTX *provCtx,                         \
-                                                          ossl_unused int selection,                            \
+                                                          int selection,                                        \
                                                           _In_ const OSSL_PARAM params[])                       \
     {                                                                                                           \
         return p_scossl_mlkem_hybrid_keygen_init(provCtx, selection, params,                                    \

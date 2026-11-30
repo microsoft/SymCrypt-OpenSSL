@@ -21,6 +21,7 @@ typedef struct {
     SCOSSL_PROVCTX *provCtx;
 
     SYMCRYPT_MLKEM_PARAMS mlkemParams;
+    int selection;
 
     BYTE abSeed[SCOSSL_MLKEM_PRIVATE_SEED_LENGTH];
     SIZE_T cbSeed;
@@ -191,16 +192,22 @@ static void p_scossl_mlkem_keygen_cleanup(_Inout_ SCOSSL_MLKEM_KEYGEN_CTX *genCt
     OPENSSL_secure_clear_free(genCtx, sizeof(SCOSSL_MLKEM_KEYGEN_CTX));
 }
 
-static SCOSSL_MLKEM_KEYGEN_CTX *p_scossl_mlkem_keygen_init(_In_ SCOSSL_PROVCTX *provCtx, ossl_unused int selection,
+static SCOSSL_MLKEM_KEYGEN_CTX *p_scossl_mlkem_keygen_init(_In_ SCOSSL_PROVCTX *provCtx, int selection,
                                                            _In_ const OSSL_PARAM params[],
                                                            SYMCRYPT_MLKEM_PARAMS mlkemParams)
 {
+    if ((selection & (OSSL_KEYMGMT_SELECT_DOMAIN_PARAMETERS | OSSL_KEYMGMT_SELECT_PRIVATE_KEY)) == 0)
+    {
+        return NULL;
+    }
+
     SCOSSL_MLKEM_KEYGEN_CTX *genCtx = OPENSSL_secure_zalloc(sizeof(SCOSSL_MLKEM_KEYGEN_CTX));
 
     if (genCtx != NULL)
     {
         genCtx->provCtx = provCtx;
         genCtx->mlkemParams = mlkemParams;
+        genCtx->selection = selection;
         if (p_scossl_mlkem_keygen_set_params(genCtx, params) != SCOSSL_SUCCESS)
         {
             p_scossl_mlkem_keygen_cleanup(genCtx);
@@ -241,8 +248,23 @@ static SCOSSL_MLKEM_KEY_CTX *p_scossl_mlkem_keygen(_In_ SCOSSL_MLKEM_KEYGEN_CTX 
         goto cleanup;
     }
 
-    if ((keyCtx = p_scossl_mlkem_keymgmt_new_ctx(genCtx->provCtx, genCtx->mlkemParams)) == NULL ||
-        (keyCtx->key = SymCryptMlKemkeyAllocate(genCtx->mlkemParams)) == NULL)
+    if ((genCtx->selection & OSSL_KEYMGMT_SELECT_KEYPAIR) == OSSL_KEYMGMT_SELECT_PUBLIC_KEY)
+    {
+        return NULL;
+    }
+
+    if ((keyCtx = p_scossl_mlkem_keymgmt_new_ctx(genCtx->provCtx, genCtx->mlkemParams)) == NULL)
+    {
+        ERR_raise(ERR_LIB_PROV, ERR_R_MALLOC_FAILURE);
+        goto cleanup;
+    }
+
+    if ((genCtx->selection & OSSL_KEYMGMT_SELECT_KEYPAIR) == 0)
+    {
+        return keyCtx;
+    }
+
+    if ((keyCtx->key = SymCryptMlKemkeyAllocate(genCtx->mlkemParams)) == NULL)
     {
         ERR_raise(ERR_LIB_PROV, ERR_R_MALLOC_FAILURE);
         goto cleanup;
@@ -766,7 +788,7 @@ cleanup:
     }                                                                                                   \
                                                                                                         \
     static SCOSSL_MLKEM_KEYGEN_CTX                                                                      \
-    *p_scossl_mlkem_##bits##_keygen_init(_In_ SCOSSL_PROVCTX *provCtx, ossl_unused int selection,       \
+    *p_scossl_mlkem_##bits##_keygen_init(_In_ SCOSSL_PROVCTX *provCtx, int selection,                   \
                                          _In_ const OSSL_PARAM params[])                                \
     {                                                                                                   \
         return p_scossl_mlkem_keygen_init(provCtx, selection, params,                                   \

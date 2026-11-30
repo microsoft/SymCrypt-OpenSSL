@@ -23,6 +23,7 @@ typedef struct
     OSSL_LIB_CTX *libctx;
     PCSYMCRYPT_ECURVE curve;
     BOOL isX25519;
+    int selection;
     point_conversion_form_t conversionFormat;
 } SCOSSL_ECC_KEYGEN_CTX;
 
@@ -370,10 +371,16 @@ static void p_scossl_ecc_keygen_cleanup(_Inout_ SCOSSL_ECC_KEYGEN_CTX *genCtx)
     OPENSSL_free(genCtx);
 }
 
-static SCOSSL_ECC_KEYGEN_CTX *p_scossl_ecc_common_keygen_init(_In_ SCOSSL_PROVCTX *provctx, ossl_unused int selection,
+static SCOSSL_ECC_KEYGEN_CTX *p_scossl_ecc_common_keygen_init(_In_ SCOSSL_PROVCTX *provctx, int selection,
                                                               _In_ const OSSL_PARAM params[], BOOL isX25519)
 {
-    SCOSSL_ECC_KEYGEN_CTX *genCtx = OPENSSL_malloc(sizeof(SCOSSL_ECC_KEYGEN_CTX));
+    if (!isX25519 &&
+        (selection & (OSSL_KEYMGMT_SELECT_KEYPAIR | OSSL_KEYMGMT_SELECT_ALL_PARAMETERS)) == 0)
+    {
+        return NULL;
+    }
+
+    SCOSSL_ECC_KEYGEN_CTX *genCtx = OPENSSL_zalloc(sizeof(SCOSSL_ECC_KEYGEN_CTX));
     if (genCtx == NULL)
     {
         ERR_raise(ERR_LIB_PROV, ERR_R_MALLOC_FAILURE);
@@ -382,6 +389,7 @@ static SCOSSL_ECC_KEYGEN_CTX *p_scossl_ecc_common_keygen_init(_In_ SCOSSL_PROVCT
 
     genCtx->libctx = provctx->libctx;
     genCtx->isX25519 = isX25519;
+    genCtx->selection = selection;
     genCtx->conversionFormat = POINT_CONVERSION_UNCOMPRESSED;
 
     if (!p_scossl_ecc_keygen_set_params(genCtx, params))
@@ -393,13 +401,13 @@ static SCOSSL_ECC_KEYGEN_CTX *p_scossl_ecc_common_keygen_init(_In_ SCOSSL_PROVCT
     return genCtx;
 }
 
-static SCOSSL_ECC_KEYGEN_CTX *p_scossl_ecc_keygen_init(_In_ SCOSSL_PROVCTX *provctx, ossl_unused int selection,
+static SCOSSL_ECC_KEYGEN_CTX *p_scossl_ecc_keygen_init(_In_ SCOSSL_PROVCTX *provctx, int selection,
                                                        _In_ const OSSL_PARAM params[])
 {
     return p_scossl_ecc_common_keygen_init(provctx, selection, params, FALSE);
 }
 
-static SCOSSL_ECC_KEYGEN_CTX *p_scossl_x25519_keygen_init(_In_ SCOSSL_PROVCTX *provctx, ossl_unused int selection,
+static SCOSSL_ECC_KEYGEN_CTX *p_scossl_x25519_keygen_init(_In_ SCOSSL_PROVCTX *provctx, int selection,
                                                           _In_ const OSSL_PARAM params[])
 {
     SCOSSL_ECC_KEYGEN_CTX *genCtx = p_scossl_ecc_common_keygen_init(provctx, selection, params, TRUE);
@@ -427,7 +435,13 @@ static SCOSSL_ECC_KEY_CTX *p_scossl_ecc_keygen(_In_ SCOSSL_ECC_KEYGEN_CTX *genCt
 {
     SYMCRYPT_ERROR scError = SYMCRYPT_NO_ERROR;
 
-    SCOSSL_ECC_KEY_CTX *keyCtx = OPENSSL_malloc(sizeof(SCOSSL_ECC_KEY_CTX));
+    if (genCtx->curve == NULL)
+    {
+        ERR_raise(ERR_LIB_PROV, PROV_R_NO_PARAMETERS_SET);
+        return NULL;
+    }
+
+    SCOSSL_ECC_KEY_CTX *keyCtx = OPENSSL_zalloc(sizeof(SCOSSL_ECC_KEY_CTX));
     if (keyCtx == NULL)
     {
         ERR_raise(ERR_LIB_PROV, ERR_R_MALLOC_FAILURE);
@@ -437,6 +451,7 @@ static SCOSSL_ECC_KEY_CTX *p_scossl_ecc_keygen(_In_ SCOSSL_ECC_KEYGEN_CTX *genCt
     keyCtx->libctx = genCtx->libctx;
     keyCtx->curve = genCtx->curve;
     keyCtx->isX25519 = genCtx->isX25519;
+    keyCtx->includePublic = 1;
 #ifdef KEYSINUSE_ENABLED
     keyCtx->isImported = FALSE;
     keyCtx->keysinuseLock = CRYPTO_THREAD_lock_new();
@@ -448,6 +463,11 @@ static SCOSSL_ECC_KEY_CTX *p_scossl_ecc_keygen(_In_ SCOSSL_ECC_KEYGEN_CTX *genCt
     keyCtx->keysinuseInfo = NULL;
 #endif
     keyCtx->conversionFormat = genCtx->conversionFormat;
+
+    if ((genCtx->selection & OSSL_KEYMGMT_SELECT_KEYPAIR) == 0)
+    {
+        return keyCtx;
+    }
 
     keyCtx->key = SymCryptEckeyAllocate(keyCtx->curve);
     if (keyCtx->key == NULL)
@@ -488,8 +508,8 @@ static SCOSSL_STATUS p_scossl_ecc_keymgmt_get_pubkey_point(_In_ SCOSSL_ECC_KEY_C
     OSSL_PARAM *paramPubX = OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_EC_PUB_X);
     OSSL_PARAM *paramPubY = OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_EC_PUB_Y);
 
-    if (paramPubX == NULL &&
-        paramPubY == NULL)
+    if (!keyCtx->initialized ||
+        (paramPubX == NULL && paramPubY == NULL))
     {
         return SCOSSL_SUCCESS;
     }
@@ -877,7 +897,7 @@ static BOOL p_scossl_ecc_keymgmt_has(_In_ SCOSSL_ECC_KEY_CTX *keyCtx, int select
         }
         if ((selection & OSSL_KEYMGMT_SELECT_PRIVATE_KEY) != 0)
         {
-            hasSelection = hasSelection && SymCryptEckeyHasPrivateKey(keyCtx->key);
+            hasSelection = hasSelection && keyCtx->initialized && SymCryptEckeyHasPrivateKey(keyCtx->key);
         }
         if ((selection & OSSL_KEYMGMT_SELECT_DOMAIN_PARAMETERS) != 0)
         {
@@ -916,14 +936,16 @@ static BOOL p_scossl_ecc_keymgmt_match(_In_ SCOSSL_ECC_KEY_CTX *keyCtx1, _In_ SC
     SYMCRYPT_ERROR scError;
     SYMCRYPT_ECPOINT_FORMAT pointFormat = keyCtx1->isX25519 ? SYMCRYPT_ECPOINT_FORMAT_X : SYMCRYPT_ECPOINT_FORMAT_XY;
 
-    if (keyCtx1->initialized != keyCtx2->initialized ||
-        keyCtx1->isX25519 != keyCtx2->isX25519)
+    if (keyCtx1->isX25519 != keyCtx2->isX25519 ||
+        ((selection & OSSL_KEYMGMT_SELECT_KEYPAIR) != 0 && keyCtx1->initialized != keyCtx2->initialized))
     {
         goto cleanup;
     }
 
-    if ((selection & OSSL_KEYMGMT_SELECT_OTHER_PARAMETERS) != 0 &&
-        !SymCryptEcurveIsSame(keyCtx1->curve, keyCtx2->curve))
+    if ((selection & OSSL_KEYMGMT_SELECT_ALL_PARAMETERS) != 0 &&
+        (keyCtx1->curve == NULL ||
+         keyCtx2->curve == NULL ||
+         !SymCryptEcurveIsSame(keyCtx1->curve, keyCtx2->curve)))
     {
         goto cleanup;
     }
@@ -1469,6 +1491,12 @@ static SCOSSL_STATUS p_scossl_x25519_keymgmt_export(_In_ SCOSSL_ECC_KEY_CTX *key
     // Caller must request keypair for export
     if ((selection & OSSL_KEYMGMT_SELECT_KEYPAIR) == 0)
     {
+        goto cleanup;
+    }
+
+    if (!keyCtx->initialized)
+    {
+        ERR_raise(ERR_LIB_PROV, PROV_R_NO_KEY_SET);
         goto cleanup;
     }
 
