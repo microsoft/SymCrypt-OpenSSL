@@ -15,6 +15,10 @@
 extern "C" {
 #endif
 
+#define SCOSSL_X25519_PUBLIC_KEY_SIZE 32
+#define SCOSSL_P256_UNCOMPRESSED_PUBLIC_KEY_SIZE 65
+#define SCOSSL_P384_UNCOMPRESSED_PUBLIC_KEY_SIZE 97
+
 typedef struct {
     SCOSSL_PROVCTX *provCtx;
 
@@ -462,7 +466,21 @@ static SCOSSL_STATUS p_scossl_mlkem_hybrid_keymgmt_get_params(_In_ SCOSSL_MLKEM_
         }
 
 
-        cbCiphertext += p_scossl_mlkem_hybrid_ecc_get_max_result_size(keyCtx->classicGroupNid);
+        switch (keyCtx->classicGroupNid)
+        {
+            case NID_X25519:
+                cbCiphertext += SCOSSL_X25519_PUBLIC_KEY_SIZE;
+                break;
+            case NID_X9_62_prime256v1:
+                cbCiphertext += SCOSSL_P256_UNCOMPRESSED_PUBLIC_KEY_SIZE;
+                break;
+            case NID_secp384r1:
+                cbCiphertext += SCOSSL_P384_UNCOMPRESSED_PUBLIC_KEY_SIZE;
+                break;
+            default:
+                ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_CURVE);
+                return SCOSSL_FAILURE;
+        }
 
         if (!OSSL_PARAM_set_size_t(p, cbCiphertext))
         {
