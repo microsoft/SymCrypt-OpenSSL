@@ -78,6 +78,29 @@ Note that just because an algorithm is FIPS certifiable, does not mean it is rec
 - RSA
     - PKCS1, OAEP
 
+### Key Encapsulation
+- ML-KEM-512, ML-KEM-768, ML-KEM-1024
+- X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024
+
+Hybrid ML-KEM operation contexts can be copied with `EVP_PKEY_CTX_dup()` after
+encapsulation or decapsulation initialization, including before the first
+encapsulation. Copies use fresh ephemeral keys when encapsulating; callers must
+not share an operation context concurrently between threads.
+
+With OpenSSL 3.5 or newer, the `PqcKemTest` sample checks context duplication and
+shared-secret interoperability. For example, after building:
+
+```console
+OPENSSL_MODULES=bin/SymCryptProvider bin/test/PqcKemTest/PqcKemTest \
+    X25519MLKEM768 symcryptprovider default encap-init
+```
+
+The arguments select the algorithm, encapsulation provider, decapsulation
+provider, and scenario (`plain`, `encap-init`, `encap-query`, `decap-init`, or
+`decap-used`). The algorithm must be one of the KEM names listed above.
+Duplication scenarios require the SymCrypt provider on the copied
+side; OpenSSL 3.5's default provider does not implement hybrid KEM context copying.
+
 ## Installation
 We maintain the SymCrypt-OpenSSL packages with the SymCrypt provider for a set of Linux distributions. If your platform isn't listed here, 
 please see [Build From Scratch](#build-from-scratch).
